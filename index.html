@@ -17,7 +17,15 @@
   <div class="bg-orb orb-1"></div>
   <div class="bg-orb orb-2"></div>
 
-  <header class="topbar">
+  <!-- Header Khusus Saat Dicetak / Export PDF -->
+  <section id="printHeader" class="print-only">
+    <h1>Laporan Audit Perbandingan Dokumen — DocuDiff</h1>
+    <p id="printMeta"></p>
+    <div id="printStats" class="print-stats"></div>
+    <hr />
+  </section>
+
+  <header class="topbar no-print">
     <div class="container topbar-inner">
       <div class="brand">
         <div class="brand-logo">⇄</div>
@@ -37,8 +45,8 @@
   </header>
 
   <main class="container main-content">
-    <!-- Area Drag & Drop Ganda -->
-    <section class="upload-grid">
+    <!-- Area Drag & Drop Ganda + Tombol Swap -->
+    <section class="upload-wrapper no-print">
       <div class="dropzone glass-card" id="dropOld">
         <input type="file" id="fileOld" hidden accept=".xlsx,.xls,.csv,.docx,.pdf,.pptx,.txt,.md,.json,.xml,.log" />
         <div class="drop-header">
@@ -48,6 +56,12 @@
         <p class="drop-title">Tarik & lepas file di sini, atau <span>klik untuk pilih</span></p>
         <p class="drop-hint">Mendukung .xlsx, .xls, .csv, .docx, .pdf, .pptx, .txt, .md, .json</p>
         <div class="file-pill" id="infoOld">Belum ada file dipilih</div>
+      </div>
+
+      <div class="swap-col">
+        <button id="btnSwap" class="btn-swap" type="button" title="Tukar posisi File Lama & File Baru">
+          ⇄
+        </button>
       </div>
 
       <div class="dropzone glass-card" id="dropNew">
@@ -62,49 +76,138 @@
       </div>
     </section>
 
-    <!-- Panel Pengaturan & Filter -->
-    <section class="toolbar glass-card">
-      <div class="toolbar-group">
-        <span class="toolbar-label">Mode Tampilan:</span>
-        <div class="segmented" id="viewModeGroup">
-          <button type="button" class="seg-btn active" data-mode="inline">Terpadu (Inline)</button>
-          <button type="button" class="seg-btn" data-mode="side">Berdampingan</button>
+    <!-- Panel Pengaturan, Filter & Pencarian -->
+    <section class="toolbar glass-card no-print">
+      <div class="toolbar-row">
+        <div class="toolbar-group" id="docViewGroup">
+          <span class="toolbar-label">Tampilan Dokumen:</span>
+          <div class="segmented" id="viewModeGroup">
+            <button type="button" class="seg-btn active" data-mode="inline">Terpadu (Inline)</button>
+            <button type="button" class="seg-btn" data-mode="side">Berdampingan</button>
+          </div>
+        </div>
+
+        <!-- Opsi Khusus Excel -->
+        <div class="toolbar-group hidden" id="excelToolsGroup">
+          <label class="toolbar-label" for="keyColSelect">Cocokkan Baris:</label>
+          <select id="keyColSelect" class="glass-select">
+            <option value="-1">Urutan Baris (Default)</option>
+          </select>
+
+          <label class="check-item">
+            <input type="checkbox" id="optCheckFormula" checked />
+            <span>Cek perubahan rumus (=)</span>
+          </label>
+        </div>
+
+        <div class="toolbar-group search-box">
+          <input
+            type="search"
+            id="searchInput"
+            class="glass-input"
+            placeholder="🔍 Cari kata, angka, atau sel..."
+          />
         </div>
       </div>
 
-      <div class="toolbar-group checkboxes">
-        <label class="check-item">
-          <input type="checkbox" id="optOnlyChanged" />
-          <span>Hanya tampilkan yang berubah</span>
-        </label>
-        <label class="check-item">
-          <input type="checkbox" id="optIgnoreSpace" />
-          <span>Abaikan spasi berlebih</span>
-        </label>
-        <label class="check-item">
-          <input type="checkbox" id="optIgnoreCase" />
-          <span>Abaikan huruf besar/kecil</span>
-        </label>
-      </div>
+      <div class="toolbar-row toolbar-bottom">
+        <div class="toolbar-group checkboxes">
+          <label class="check-item">
+            <input type="checkbox" id="optOnlyChanged" />
+            <span>Hanya tampilkan yang berubah</span>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" id="optIgnoreSpace" />
+            <span>Abaikan spasi berlebih</span>
+          </label>
+          <label class="check-item">
+            <input type="checkbox" id="optIgnoreCase" />
+            <span>Abaikan huruf besar/kecil</span>
+          </label>
+        </div>
 
-      <div class="toolbar-group">
-        <button id="btnExportCsv" class="btn btn-glass btn-sm hidden" type="button">⬇ Export Laporan (.CSV)</button>
+        <div class="toolbar-group">
+          <button id="btnExportCsv" class="btn btn-glass btn-sm hidden" type="button">⬇ Export CSV</button>
+          <button id="btnPrintPdf" class="btn btn-glass btn-sm hidden" type="button">🖨️ Cetak / Simpan PDF</button>
+        </div>
       </div>
     </section>
 
     <!-- Notifikasi Status -->
-    <section id="statusBox" class="status-box hidden"></section>
+    <section id="statusBox" class="status-box hidden no-print"></section>
 
     <!-- Ringkasan Statistik -->
     <section id="summaryBar" class="summary-bar hidden"></section>
 
     <!-- Area Hasil Perbandingan -->
     <section id="resultArea" class="result-area hidden"></section>
+
+    <!-- Bagian Pembuat & Traktir Kopi -->
+    <section class="creator-card glass-card no-print">
+      <div class="creator-info">
+        <span class="badge badge-old">Tentang Pembuat</span>
+        <h2>Muhammad Rifky Ubaidillah</h2>
+        <p>
+          Dibangun untuk mempermudah pekerjaan administrasi, audit dokumen, dan pengolahan data perkantoran secara cepat dan aman langsung di browser.
+        </p>
+        <div class="social-links">
+          <a href="https://xelfuego.github.io/Portofolio-MRUbaidillah/" target="_blank" rel="noopener noreferrer" class="social-pill">
+            🌐 Portofolio
+          </a>
+          <a href="https://github.com/XelFuego" target="_blank" rel="noopener noreferrer" class="social-pill">
+            💻 GitHub
+          </a>
+          <a href="https://linkedin.com/in/muhammad-rifky-ubaidillah" target="_blank" rel="noopener noreferrer" class="social-pill">
+            💼 LinkedIn
+          </a>
+          <a href="https://www.instagram.com/mr_ubaidillahh" target="_blank" rel="noopener noreferrer" class="social-pill">
+            📸 Instagram
+          </a>
+        </div>
+      </div>
+
+      <div class="creator-support">
+        <p class="support-text">Merasa terbantu dengan alat ini?</p>
+        <button id="btnCoffee" class="btn btn-coffee" type="button">
+          ☕ Traktir Kopi
+        </button>
+      </div>
+    </section>
   </main>
 
-  <footer class="footer">
+  <!-- Navigasi Melayang Lompat Antar Perubahan -->
+  <div id="changeNav" class="change-nav glass-card hidden no-print">
+    <button id="btnPrevChange" type="button" class="nav-arrow" title="Perubahan Sebelumnya (Alt + ↑)">↑</button>
+    <span id="changeCounter" class="nav-count">0 / 0 Perubahan</span>
+    <button id="btnNextChange" type="button" class="nav-arrow" title="Perubahan Berikutnya (Alt + ↓)">↓</button>
+  </div>
+
+  <!-- Modal QR Traktir Kopi -->
+  <div id="coffeeModal" class="modal-overlay hidden no-print" role="dialog" aria-modal="true" aria-labelledby="coffeeTitle">
+    <div class="modal-box glass-card">
+      <button id="btnCloseModal" class="modal-close" type="button" aria-label="Tutup">✕</button>
+      <div class="modal-badge">☕ Dukungan Kreator</div>
+      <h3 id="coffeeTitle">Traktir Kopi untuk Rifky</h3>
+      <p class="modal-desc">
+        Scan kode QR di bawah ini menggunakan aplikasi e-wallet atau mobile banking favorit kamu. Terima kasih banyak atas dukungannya!
+      </p>
+      <div class="qr-frame">
+        <img
+          src="assets/qris-kopi.png"
+          alt="QRIS Traktir Kopi Muhammad Rifky Ubaidillah"
+          onerror="this.style.display='none'; document.getElementById('qrFallback').classList.remove('hidden');"
+        />
+        <div id="qrFallback" class="qr-fallback hidden">
+          File gambar <code>assets/qris-kopi.png</code> belum ditemukan di repository.
+        </div>
+      </div>
+      <p class="modal-footnote">Muhammad Rifky Ubaidillah • DocuDiff</p>
+    </div>
+  </div>
+
+  <footer class="footer no-print">
     <div class="container">
-      <p>Semua file diproses secara lokal di browser kamu menggunakan JavaScript. Tidak ada data yang dikirim ke server.</p>
+      <p>© 2026 Muhammad Rifky Ubaidillah • Semua dokumen diproses 100% lokal di browser tanpa server eksternal.</p>
     </div>
   </footer>
 
