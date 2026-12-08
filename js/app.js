@@ -3,7 +3,7 @@ import { parseWord } from "./parsers/wordParser.js";
 import { parsePdf } from "./parsers/pdfParser.js";
 import { parsePptx } from "./parsers/pptParser.js";
 import { parseText } from "./parsers/textParser.js";
-import { compareDocuments } from "./diffEngine.js";
+import { compareDocuments, colIndexToLetter } from "./diffEngine.js";
 
 const state = {
   oldFile: null,
@@ -11,7 +11,9 @@ const state = {
   parsedOld: null,
   parsedNew: null,
   lastDiff: null,
-  viewMode: "inline"
+  viewMode: "inline",
+  navTargets: [],
+  navIndex: -1
 };
 
 const els = {
@@ -21,18 +23,34 @@ const els = {
   fileNew: document.getElementById("fileNew"),
   infoOld: document.getElementById("infoOld"),
   infoNew: document.getElementById("infoNew"),
+  btnSwap: document.getElementById("btnSwap"),
   btnCompare: document.getElementById("btnCompare"),
   btnClear: document.getElementById("btnClear"),
   btnDemoExcel: document.getElementById("btnDemoExcel"),
   btnDemoDoc: document.getElementById("btnDemoDoc"),
   btnExportCsv: document.getElementById("btnExportCsv"),
+  btnPrintPdf: document.getElementById("btnPrintPdf"),
+  docViewGroup: document.getElementById("docViewGroup"),
   viewModeGroup: document.getElementById("viewModeGroup"),
+  excelToolsGroup: document.getElementById("excelToolsGroup"),
+  keyColSelect: document.getElementById("keyColSelect"),
+  optCheckFormula: document.getElementById("optCheckFormula"),
   optOnlyChanged: document.getElementById("optOnlyChanged"),
   optIgnoreSpace: document.getElementById("optIgnoreSpace"),
   optIgnoreCase: document.getElementById("optIgnoreCase"),
+  searchInput: document.getElementById("searchInput"),
   statusBox: document.getElementById("statusBox"),
   summaryBar: document.getElementById("summaryBar"),
-  resultArea: document.getElementById("resultArea")
+  resultArea: document.getElementById("resultArea"),
+  printMeta: document.getElementById("printMeta"),
+  printStats: document.getElementById("printStats"),
+  changeNav: document.getElementById("changeNav"),
+  btnPrevChange: document.getElementById("btnPrevChange"),
+  btnNextChange: document.getElementById("btnNextChange"),
+  changeCounter: document.getElementById("changeCounter"),
+  btnCoffee: document.getElementById("btnCoffee"),
+  coffeeModal: document.getElementById("coffeeModal"),
+  btnCloseModal: document.getElementById("btnCloseModal")
 };
 
 function showStatus(msg, isError = false) {
@@ -44,15 +62,96 @@ function showStatus(msg, isError = false) {
 function getOptions() {
   return {
     viewMode: state.viewMode,
+    keyCol: els.keyColSelect.value,
+    checkFormula: els.optCheckFormula.checked,
     onlyChanged: els.optOnlyChanged.checked,
     ignoreSpace: els.optIgnoreSpace.checked,
     ignoreCase: els.optIgnoreCase.checked
   };
 }
 
+function populateKeyColumns() {
+  const isExcel =
+    state.parsedOld?.kind === "spreadsheet" && state.parsedNew?.kind === "spreadsheet";
+
+  els.excelToolsGroup.classList.toggle("hidden", !isExcel);
+  els.docViewGroup.classList.toggle("hidden", isExcel);
+
+  if (!isExcel) return;
+
+  const firstSheetName =
+    Object.keys(state.parsedNew.sheets)[0] || Object.keys(state.parsedOld.sheets)[0];
+  const sampleRows =
+    state.parsedNew.sheets[firstSheetName] || state.parsedOld.sheets[firstSheetName] || [];
+  const headerRow = sampleRows[0] || [];
+  const colCount = Math.max(headerRow.length, 6);
+
+  const currentVal = els.keyColSelect.value;
+  let optsHtml = `<option value="-1">Urutan Baris (Default)</option>`;
+
+  for (let c = 0; c < colCount; c++) {
+    const letter = colIndexToLetter(c);
+    const headerLabel = headerRow[c]?.v ? ` — ${headerRow[c].v}` : "";
+    optsHtml += `<option value="${c}">Kolom ${letter}${headerLabel}</option>`;
+  }
+
+  els.keyColSelect.innerHTML = optsHtml;
+  if ([...els.keyColSelect.options].some((o) => o.value === currentVal)) {
+    els.keyColSelect.value = currentVal;
+  }
+}
+
+function refreshChangeNavigator() {
+  state.navTargets = Array.from(els.resultArea.querySelectorAll(".diff-target")).filter(
+    (el) => !el.closest(".hidden")
+  );
+  state.navIndex = -1;
+
+  if (state.navTargets.length === 0) {
+    els.changeNav.classList.add("hidden");
+  } else {
+    els.changeNav.classList.remove("hidden");
+    els.changeCounter.textContent = `0 / ${state.navTargets.length} Perubahan`;
+  }
+}
+
+function jumpToChange(step) {
+  if (state.navTargets.length === 0) return;
+
+  state.navTargets.forEach((el) => el.classList.remove("active-diff-target"));
+
+  if (state.navIndex === -1) {
+    state.navIndex = step > 0 ? 0 : state.navTargets.length - 1;
+  } else {
+    state.navIndex = (state.navIndex + step + state.navTargets.length) % state.navTargets.length;
+  }
+
+  const target = state.navTargets[state.navIndex];
+  target.classList.add("active-diff-target");
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  els.changeCounter.textContent = `${state.navIndex + 1} / ${state.navTargets.length} Perubahan`;
+}
+
+function applySearchFilter() {
+  const query = els.searchInput.value.trim().toLowerCase();
+  const rows = els.resultArea.querySelectorAll("[data-searchable='1']");
+
+  rows.forEach((row) => {
+    if (!query) {
+      row.classList.remove("hidden");
+    } else {
+      const match = row.textContent.toLowerCase().includes(query);
+      row.classList.toggle("hidden", !match);
+    }
+  });
+
+  refreshChangeNavigator();
+}
+
 function renderComparison() {
   if (!state.parsedOld || !state.parsedNew) return;
 
+  populateKeyColumns();
   const result = compareDocuments(state.parsedOld, state.parsedNew, getOptions());
   state.lastDiff = result;
 
@@ -72,6 +171,16 @@ function renderComparison() {
   els.resultArea.classList.remove("hidden");
 
   els.btnExportCsv.classList.toggle("hidden", result.changes.length === 0);
+  els.btnPrintPdf.classList.remove("hidden");
+
+  // Siapkan header cetak PDF
+  const nowStr = new Date().toLocaleString("id-ID");
+  els.printMeta.textContent = `File Lama: ${state.parsedOld.fileName} | File Baru: ${state.parsedNew.fileName} | Dicetak: ${nowStr}`;
+  els.printStats.innerHTML = result.stats
+    .map((s) => `<span>${s.label}: ${s.value}</span>`)
+    .join("");
+
+  applySearchFilter();
 }
 
 async function parseFile(file) {
@@ -98,21 +207,36 @@ async function parseFile(file) {
   }
 }
 
-function handleFilePick(side, file) {
-  if (!file) return;
-  const sizeKb = (file.size / 1024).toFixed(1);
-
-  if (side === "old") {
-    state.oldFile = file;
-    state.parsedOld = null;
-    els.infoOld.textContent = `✅ ${file.name} (${sizeKb} KB)`;
+function updateFileLabels() {
+  if (state.oldFile) {
+    els.infoOld.textContent = `✅ ${state.oldFile.name} (${(state.oldFile.size / 1024).toFixed(1)} KB)`;
+  } else if (state.parsedOld) {
+    els.infoOld.textContent = `📊 ${state.parsedOld.fileName}`;
   } else {
-    state.newFile = file;
-    state.parsedNew = null;
-    els.infoNew.textContent = `✅ ${file.name} (${sizeKb} KB)`;
+    els.infoOld.textContent = "Belum ada file dipilih";
+  }
+
+  if (state.newFile) {
+    els.infoNew.textContent = `✅ ${state.newFile.name} (${(state.newFile.size / 1024).toFixed(1)} KB)`;
+  } else if (state.parsedNew) {
+    els.infoNew.textContent = `📊 ${state.parsedNew.fileName}`;
+  } else {
+    els.infoNew.textContent = "Belum ada file dipilih";
   }
 
   els.btnCompare.disabled = !(state.oldFile && state.newFile);
+}
+
+function handleFilePick(side, file) {
+  if (!file) return;
+  if (side === "old") {
+    state.oldFile = file;
+    state.parsedOld = null;
+  } else {
+    state.newFile = file;
+    state.parsedNew = null;
+  }
+  updateFileLabels();
 }
 
 function bindDropzone(zoneEl, inputEl, side) {
@@ -135,6 +259,18 @@ function bindDropzone(zoneEl, inputEl, side) {
   });
 }
 
+// Tombol Tukar Posisi File Lama <-> Baru
+els.btnSwap.addEventListener("click", () => {
+  [state.oldFile, state.newFile] = [state.newFile, state.oldFile];
+  [state.parsedOld, state.parsedNew] = [state.parsedNew, state.parsedOld];
+  updateFileLabels();
+
+  if (state.parsedOld && state.parsedNew) {
+    renderComparison();
+    showStatus("Posisi File Lama dan File Baru berhasil ditukar.");
+  }
+});
+
 els.btnCompare.addEventListener("click", async () => {
   try {
     showStatus("Sedang membaca dan menganalisis perbedaan dokumen...");
@@ -147,6 +283,7 @@ els.btnCompare.addEventListener("click", async () => {
 
     state.parsedOld = oldDoc;
     state.parsedNew = newDoc;
+    els.keyColSelect.value = "-1";
     renderComparison();
 
     showStatus(`Selesai membandingkan ${oldDoc.fileName} vs ${newDoc.fileName}.`);
@@ -157,7 +294,7 @@ els.btnCompare.addEventListener("click", async () => {
   }
 });
 
-// Fitur Demo 1: Simulasi Perbandingan Excel
+// Demo Excel (Sudah termasuk contoh baris disisipkan + perubahan rumus)
 els.btnDemoExcel.addEventListener("click", () => {
   state.oldFile = null;
   state.newFile = null;
@@ -169,10 +306,10 @@ els.btnDemoExcel.addEventListener("click", () => {
     formatLabel: "Excel",
     sheets: {
       "Rekap Divisi": [
-        ["Kode", "Divisi", "Anggaran", "Realisasi", "Status"],
-        ["D-01", "Operasional", 15000000, 14200000, "Selesai"],
-        ["D-02", "Pemasaran", 12000000, 11500000, "Proses"],
-        ["D-03", "IT & Infrastruktur", 20000000, 18000000, "Proses"]
+        [{ v: "Kode" }, { v: "Divisi" }, { v: "Anggaran" }, { v: "Realisasi" }, { v: "Sisa" }],
+        [{ v: "D-01" }, { v: "Operasional" }, { v: "15000000" }, { v: "14200000" }, { v: "800000", f: "C2-D2" }],
+        [{ v: "D-02" }, { v: "Pemasaran" }, { v: "12000000" }, { v: "11500000" }, { v: "500000", f: "C3-D3" }],
+        [{ v: "D-03" }, { v: "IT & Jaringan" }, { v: "20000000" }, { v: "18000000" }, { v: "2000000", f: "C4-D4" }]
       ]
     }
   };
@@ -183,22 +320,22 @@ els.btnDemoExcel.addEventListener("click", () => {
     formatLabel: "Excel",
     sheets: {
       "Rekap Divisi": [
-        ["Kode", "Divisi", "Anggaran", "Realisasi", "Status"],
-        ["D-01", "Operasional", 15000000, 14200000, "Selesai"],
-        ["D-02", "Pemasaran", 13500000, 13100000, "Selesai"],
-        ["D-03", "IT & Infrastruktur", 20000000, 19500000, "Selesai"],
-        ["D-04", "HR & Pelatihan", 8000000, 7500000, "Baru"]
+        [{ v: "Kode" }, { v: "Divisi" }, { v: "Anggaran" }, { v: "Realisasi" }, { v: "Sisa" }],
+        [{ v: "D-01" }, { v: "Operasional" }, { v: "15000000" }, { v: "14200000" }, { v: "800000", f: "C2-D2" }],
+        [{ v: "D-04" }, { v: "HR & Pelatihan" }, { v: "8000000" }, { v: "7500000" }, { v: "500000", f: "C3-D3" }],
+        [{ v: "D-02" }, { v: "Pemasaran" }, { v: "13500000" }, { v: "13100000" }, { v: "400000", f: "" }],
+        [{ v: "D-03" }, { v: "IT & Jaringan" }, { v: "20000000" }, { v: "19500000" }, { v: "500000", f: "C5-D5" }]
       ]
     }
   };
 
-  els.infoOld.textContent = "📊 Demo: Laporan_Anggaran_Q3.xlsx";
-  els.infoNew.textContent = "📊 Demo: Laporan_Anggaran_Q3_Revisi.xlsx";
+  updateFileLabels();
+  els.keyColSelect.value = "0";
   renderComparison();
-  showStatus("Mode Demo Excel aktif! Silakan coba ubah filter atau mode tampilan.");
+  showStatus("Mode Demo Excel aktif! Baris D-04 disisipkan di tengah & rumus pada D-02 diubah menjadi angka manual.");
 });
 
-// Fitur Demo 2: Simulasi Perbandingan Slide / Dokumen
+// Demo Dokumen / Slide
 els.btnDemoDoc.addEventListener("click", () => {
   state.oldFile = null;
   state.newFile = null;
@@ -251,13 +388,12 @@ els.btnDemoDoc.addEventListener("click", () => {
     ]
   };
 
-  els.infoOld.textContent = "📽️ Demo: Proposal_Kerjasama_v1.pptx";
-  els.infoNew.textContent = "📽️ Demo: Proposal_Kerjasama_Final.pptx";
+  updateFileLabels();
   renderComparison();
-  showStatus("Mode Demo Dokumen/Slide aktif! Coba klik 'Berdampingan' di toolbar.");
+  showStatus("Mode Demo Dokumen aktif! Coba klik 'Berdampingan' atau gunakan tombol ↑ ↓ di pojok kanan bawah.");
 });
 
-// Export Laporan Perubahan ke CSV
+// Export CSV & Cetak PDF
 els.btnExportCsv.addEventListener("click", () => {
   if (!state.lastDiff || state.lastDiff.changes.length === 0) return;
 
@@ -280,7 +416,11 @@ els.btnExportCsv.addEventListener("click", () => {
   URL.revokeObjectURL(url);
 });
 
-// Switch Mode Tampilan & Filter Real-Time
+els.btnPrintPdf.addEventListener("click", () => {
+  window.print();
+});
+
+// Event Toolbar & Navigasi Perubahan
 els.viewModeGroup.addEventListener("click", (e) => {
   const btn = e.target.closest(".seg-btn");
   if (!btn) return;
@@ -290,8 +430,45 @@ els.viewModeGroup.addEventListener("click", (e) => {
   renderComparison();
 });
 
-[els.optOnlyChanged, els.optIgnoreSpace, els.optIgnoreCase].forEach((checkbox) => {
-  checkbox.addEventListener("change", renderComparison);
+[
+  els.keyColSelect,
+  els.optCheckFormula,
+  els.optOnlyChanged,
+  els.optIgnoreSpace,
+  els.optIgnoreCase
+].forEach((control) => {
+  control.addEventListener("change", renderComparison);
+});
+
+els.searchInput.addEventListener("input", applySearchFilter);
+els.btnPrevChange.addEventListener("click", () => jumpToChange(-1));
+els.btnNextChange.addEventListener("click", () => jumpToChange(1));
+
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && e.key === "ArrowDown") {
+    e.preventDefault();
+    jumpToChange(1);
+  } else if (e.altKey && e.key === "ArrowUp") {
+    e.preventDefault();
+    jumpToChange(-1);
+  } else if (e.key === "Escape" && !els.coffeeModal.classList.contains("hidden")) {
+    els.coffeeModal.classList.add("hidden");
+  }
+});
+
+// Modal Traktir Kopi
+els.btnCoffee.addEventListener("click", () => {
+  els.coffeeModal.classList.remove("hidden");
+});
+
+els.btnCloseModal.addEventListener("click", () => {
+  els.coffeeModal.classList.add("hidden");
+});
+
+els.coffeeModal.addEventListener("click", (e) => {
+  if (e.target === els.coffeeModal) {
+    els.coffeeModal.classList.add("hidden");
+  }
 });
 
 // Reset Semua
@@ -301,17 +478,22 @@ els.btnClear.addEventListener("click", () => {
   state.parsedOld = null;
   state.parsedNew = null;
   state.lastDiff = null;
+  state.navTargets = [];
+  state.navIndex = -1;
 
   els.fileOld.value = "";
   els.fileNew.value = "";
-  els.infoOld.textContent = "Belum ada file dipilih";
-  els.infoNew.textContent = "Belum ada file dipilih";
-  els.btnCompare.disabled = true;
+  els.searchInput.value = "";
+  updateFileLabels();
 
   els.statusBox.classList.add("hidden");
   els.summaryBar.classList.add("hidden");
   els.resultArea.classList.add("hidden");
   els.btnExportCsv.classList.add("hidden");
+  els.btnPrintPdf.classList.add("hidden");
+  els.excelToolsGroup.classList.add("hidden");
+  els.docViewGroup.classList.remove("hidden");
+  els.changeNav.classList.add("hidden");
   els.resultArea.innerHTML = "";
 });
 
