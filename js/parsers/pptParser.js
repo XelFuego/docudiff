@@ -37,7 +37,6 @@ export async function parsePptx(file) {
     const slideXml = await zip.files[slidePaths[i]].async("string");
     const lines = extractXmlParagraphs(slideXml);
 
-    // Cek juga jika ada catatan pembicara (Speaker Notes) di slide ini
     const notePath = `ppt/notesSlides/notesSlide${slideNum}.xml`;
     if (zip.files[notePath]) {
       const noteXml = await zip.files[notePath].async("string");
