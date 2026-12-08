@@ -6,7 +6,7 @@ function escapeHtml(value = "") {
     .replaceAll('"', "&quot;");
 }
 
-function colIndexToLetter(colIndex) {
+export function colIndexToLetter(colIndex) {
   let letter = "";
   let temp = colIndex;
   while (temp >= 0) {
@@ -27,6 +27,13 @@ function normalizeValue(val, options) {
   return str;
 }
 
+function toCellObj(raw) {
+  if (raw && typeof raw === "object" && "v" in raw) {
+    return { v: String(raw.v ?? ""), f: String(raw.f ?? "") };
+  }
+  return { v: String(raw ?? ""), f: "" };
+}
+
 export function compareDocuments(oldDoc, newDoc, options) {
   if (oldDoc.kind === "spreadsheet" && newDoc.kind === "spreadsheet") {
     return compareSpreadsheets(oldDoc, newDoc, options);
@@ -35,8 +42,102 @@ export function compareDocuments(oldDoc, newDoc, options) {
 }
 
 /* =========================================================
-   1. PEMBANDING EXCEL / SPREADSHEET
+   1. PEMBANDING EXCEL (SMART ROW MATCHING & FORMULA CHECK)
 ========================================================= */
+function buildPairedRows(oldRows, newRows, options) {
+  const keyCol = Number(options.keyCol ?? -1);
+  const maxRows = Math.max(oldRows.length, newRows.length);
+
+  // Mode Urutan Baris Biasa
+  if (keyCol < 0 || maxRows <= 1) {
+    const pairs = [];
+    for (let r = 0; r < maxRows; r++) {
+      pairs.push({
+        oldRow: oldRows[r] || [],
+        newRow: newRows[r] || [],
+        oldRowNum: r < oldRows.length ? r + 1 : null,
+        newRowNum: r < newRows.length ? r + 1 : null,
+        rowStatus: r >= oldRows.length ? "added" : r >= newRows.length ? "removed" : "matched"
+      });
+    }
+    return pairs;
+  }
+
+  // Mode Smart Row Matching (Baris 1 dianggap header, Baris 2+ dicocokkan berdasarkan kolom kunci)
+  const pairs = [
+    {
+      oldRow: oldRows[0] || [],
+      newRow: newRows[0] || [],
+      oldRowNum: oldRows.length > 0 ? 1 : null,
+      newRowNum: newRows.length > 0 ? 1 : null,
+      rowStatus: "matched"
+    }
+  ];
+
+  const oldMap = new Map();
+  const unmatchedOldNoKey = [];
+
+  for (let r = 1; r < oldRows.length; r++) {
+    const row = oldRows[r] || [];
+    const keyVal = normalizeValue(toCellObj(row[keyCol]).v, options);
+    if (keyVal !== "") {
+      if (!oldMap.has(keyVal)) oldMap.set(keyVal, []);
+      oldMap.get(keyVal).push({ origIndex: r, row });
+    } else {
+      unmatchedOldNoKey.push({ origIndex: r, row });
+    }
+  }
+
+  for (let r = 1; r < newRows.length; r++) {
+    const newRow = newRows[r] || [];
+    const keyVal = normalizeValue(toCellObj(newRow[keyCol]).v, options);
+
+    if (keyVal !== "" && oldMap.has(keyVal) && oldMap.get(keyVal).length > 0) {
+      const match = oldMap.get(keyVal).shift();
+      pairs.push({
+        oldRow: match.row,
+        newRow,
+        oldRowNum: match.origIndex + 1,
+        newRowNum: r + 1,
+        rowStatus: "matched"
+      });
+    } else {
+      pairs.push({
+        oldRow: [],
+        newRow,
+        oldRowNum: null,
+        newRowNum: r + 1,
+        rowStatus: "added"
+      });
+    }
+  }
+
+  // Sisa baris lama yang tidak ada di file baru -> Dihapus
+  for (const queue of oldMap.values()) {
+    for (const leftover of queue) {
+      pairs.push({
+        oldRow: leftover.row,
+        newRow: [],
+        oldRowNum: leftover.origIndex + 1,
+        newRowNum: null,
+        rowStatus: "removed"
+      });
+    }
+  }
+
+  for (const leftover of unmatchedOldNoKey) {
+    pairs.push({
+      oldRow: leftover.row,
+      newRow: [],
+      oldRowNum: leftover.origIndex + 1,
+      newRowNum: null,
+      rowStatus: "removed"
+    });
+  }
+
+  return pairs;
+}
+
 function compareSpreadsheets(oldDoc, newDoc, options) {
   const sheetNames = Array.from(
     new Set([...Object.keys(oldDoc.sheets), ...Object.keys(newDoc.sheets)])
@@ -51,30 +152,56 @@ function compareSpreadsheets(oldDoc, newDoc, options) {
   sheetNames.forEach((sheetName) => {
     const oldRows = oldDoc.sheets[sheetName] || [];
     const newRows = newDoc.sheets[sheetName] || [];
-    const maxRows = Math.max(oldRows.length, newRows.length);
+    const pairs = buildPairedRows(oldRows, newRows, options);
 
     let maxCols = 0;
-    for (let r = 0; r < maxRows; r++) {
-      maxCols = Math.max(maxCols, (oldRows[r] || []).length, (newRows[r] || []).length);
-    }
+    pairs.forEach((p) => {
+      maxCols = Math.max(maxCols, p.oldRow.length, p.newRow.length);
+    });
 
     let sheetChanges = 0;
     let bodyRowsHtml = "";
 
-    for (let r = 0; r < maxRows; r++) {
+    pairs.forEach((pair) => {
       let rowHasChange = false;
-      let cellsHtml = `<td class="row-num">${r + 1}</td>`;
+      const displayRowNum = pair.newRowNum ?? pair.oldRowNum ?? "-";
+      const shifted =
+        pair.rowStatus === "matched" &&
+        pair.oldRowNum !== null &&
+        pair.newRowNum !== null &&
+        pair.oldRowNum !== pair.newRowNum;
+
+      let rowBadge = "";
+      if (pair.rowStatus === "added") {
+        rowBadge = `<span class="row-shift-badge">+ Baru</span>`;
+      } else if (pair.rowStatus === "removed") {
+        rowBadge = `<span class="row-shift-badge" style="color:#fca5a5;">- Hapus</span>`;
+      } else if (shifted) {
+        rowBadge = `<span class="row-shift-badge">← B.${pair.oldRowNum}</span>`;
+      }
+
+      let cellsHtml = `<td class="row-num">${displayRowNum}${rowBadge}</td>`;
 
       for (let c = 0; c < maxCols; c++) {
-        const coord = `${colIndexToLetter(c)}${r + 1}`;
-        const rawOld = oldRows[r]?.[c] ?? "";
-        const rawNew = newRows[r]?.[c] ?? "";
+        const colLetter = colIndexToLetter(c);
+        const coord = `${colLetter}${displayRowNum}`;
+        const oldCell = toCellObj(pair.oldRow[c]);
+        const newCell = toCellObj(pair.newRow[c]);
 
-        const normOld = normalizeValue(rawOld, options);
-        const normNew = normalizeValue(rawNew, options);
+        const normOld = normalizeValue(oldCell.v, options);
+        const normNew = normalizeValue(newCell.v, options);
 
-        if (normOld === normNew) {
-          cellsHtml += `<td>${escapeHtml(rawNew)}</td>`;
+        const oldF = oldCell.f.trim();
+        const newF = newCell.f.trim();
+        const formulaChanged =
+          Boolean(options.checkFormula) &&
+          pair.rowStatus === "matched" &&
+          oldF.toLowerCase() !== newF.toLowerCase();
+
+        if (normOld === normNew && !formulaChanged) {
+          const titleAttr = newF ? ` title="Rumus: =${escapeHtml(newF)}"` : "";
+          const fxTag = options.checkFormula && newF ? `<span class="cell-formula-note">fx</span>` : "";
+          cellsHtml += `<td${titleAttr}>${escapeHtml(newCell.v)}${fxTag}</td>`;
         } else if (normOld === "" && normNew !== "") {
           rowHasChange = true;
           sheetChanges++;
@@ -83,9 +210,10 @@ function compareSpreadsheets(oldDoc, newDoc, options) {
             location: `${sheetName}!${coord}`,
             type: "Ditambah",
             oldValue: "",
-            newValue: String(rawNew)
+            newValue: newF ? `${newCell.v} (=${newF})` : newCell.v
           });
-          cellsHtml += `<td class="cell-add"><span class="cell-coord">${coord}</span>${escapeHtml(rawNew)}</td>`;
+          const fxNote = newF ? `<span class="cell-formula-note">=${escapeHtml(newF)}</span>` : "";
+          cellsHtml += `<td class="cell-add diff-target"><span class="cell-coord">${coord}</span>${escapeHtml(newCell.v)}${fxNote}</td>`;
         } else if (normOld !== "" && normNew === "") {
           rowHasChange = true;
           sheetChanges++;
@@ -93,10 +221,29 @@ function compareSpreadsheets(oldDoc, newDoc, options) {
           changes.push({
             location: `${sheetName}!${coord}`,
             type: "Dihapus",
-            oldValue: String(rawOld),
+            oldValue: oldF ? `${oldCell.v} (=${oldF})` : oldCell.v,
             newValue: ""
           });
-          cellsHtml += `<td class="cell-del"><span class="cell-coord">${coord}</span>${escapeHtml(rawOld)}</td>`;
+          cellsHtml += `<td class="cell-del diff-target"><span class="cell-coord">${coord}</span>${escapeHtml(oldCell.v)}</td>`;
+        } else if (normOld === normNew && formulaChanged) {
+          rowHasChange = true;
+          sheetChanges++;
+          modifiedCount++;
+          const oldFxLabel = oldF ? `=${oldF}` : "angka manual";
+          const newFxLabel = newF ? `=${newF}` : "angka manual";
+          changes.push({
+            location: `${sheetName}!${coord}`,
+            type: "Rumus Diubah",
+            oldValue: `${oldCell.v} [${oldFxLabel}]`,
+            newValue: `${newCell.v} [${newFxLabel}]`
+          });
+          cellsHtml += `
+            <td class="cell-mod diff-target">
+              <span class="cell-coord">${coord}</span><strong>${escapeHtml(newCell.v)}</strong>
+              <span class="cell-formula-note">Rumus baru: ${escapeHtml(newFxLabel)}</span>
+              <span class="cell-old-note">Sebelumnya: ${escapeHtml(oldFxLabel)}</span>
+            </td>
+          `;
         } else {
           rowHasChange = true;
           sheetChanges++;
@@ -104,22 +251,27 @@ function compareSpreadsheets(oldDoc, newDoc, options) {
           changes.push({
             location: `${sheetName}!${coord}`,
             type: "Diubah",
-            oldValue: String(rawOld),
-            newValue: String(rawNew)
+            oldValue: oldF ? `${oldCell.v} (=${oldF})` : oldCell.v,
+            newValue: newF ? `${newCell.v} (=${newF})` : newCell.v
           });
+          const fxDiff =
+            options.checkFormula && (oldF || newF) && oldF !== newF
+              ? `<span class="cell-formula-note">fx: ${newF ? "=" + escapeHtml(newF) : "manual"} (dulu: ${oldF ? "=" + escapeHtml(oldF) : "manual"})</span>`
+              : "";
           cellsHtml += `
-            <td class="cell-mod">
-              <span class="cell-coord">${coord}</span><strong>${escapeHtml(rawNew)}</strong>
-              <span class="cell-old-note">Sebelumnya: ${escapeHtml(rawOld)}</span>
+            <td class="cell-mod diff-target">
+              <span class="cell-coord">${coord}</span><strong>${escapeHtml(newCell.v)}</strong>
+              ${fxDiff}
+              <span class="cell-old-note">Sebelumnya: ${escapeHtml(oldCell.v)}</span>
             </td>
           `;
         }
       }
 
       if (!options.onlyChanged || rowHasChange) {
-        bodyRowsHtml += `<tr>${cellsHtml}</tr>`;
+        bodyRowsHtml += `<tr data-searchable="1">${cellsHtml}</tr>`;
       }
-    }
+    });
 
     if (options.onlyChanged && sheetChanges === 0) {
       return;
@@ -155,7 +307,7 @@ function compareSpreadsheets(oldDoc, newDoc, options) {
   return {
     stats: [
       { label: "Total Perubahan", value: addedCount + removedCount + modifiedCount, cls: "stat-mod" },
-      { label: "Sel Diubah", value: modifiedCount, cls: "stat-mod" },
+      { label: "Sel / Rumus Diubah", value: modifiedCount, cls: "stat-mod" },
       { label: "Sel Ditambah", value: addedCount, cls: "stat-add" },
       { label: "Sel Dihapus", value: removedCount, cls: "stat-del" }
     ],
@@ -206,7 +358,6 @@ function compareSectionDocs(oldDoc, newDoc, options) {
       const chunk = diffChunks[c];
       const nextChunk = diffChunks[c + 1];
 
-      // Jika blok dihapus langsung diikuti blok ditambah dengan panjang sama, anggap baris dimodifikasi
       if (chunk.removed && nextChunk && nextChunk.added && chunk.count === nextChunk.count) {
         for (let k = 0; k < chunk.count; k++) {
           const origOld = oldSec.lines[oldCursor + k] ?? "";
@@ -219,15 +370,11 @@ function compareSectionDocs(oldDoc, newDoc, options) {
             oldValue: origOld,
             newValue: origNew
           });
-          items.push({
-            type: "mod",
-            oldText: origOld,
-            newText: origNew
-          });
+          items.push({ type: "mod", oldText: origOld, newText: origNew });
         }
         oldCursor += chunk.count;
         newCursor += nextChunk.count;
-        c++; // Lewati nextChunk karena sudah dipasangkan
+        c++;
       } else if (chunk.removed) {
         for (let k = 0; k < chunk.count; k++) {
           const origOld = oldSec.lines[oldCursor + k] ?? "";
@@ -276,49 +423,48 @@ function compareSectionDocs(oldDoc, newDoc, options) {
 
     let bodyHtml = "";
     if (options.viewMode === "side") {
-      const leftHtml = visibleItems
+      const pairsHtml = visibleItems
         .map((item) => {
-          if (item.type === "add") return `<div class="diff-row" style="opacity:0.35;">—</div>`;
-          if (item.type === "del") return `<div class="diff-row row-del">- ${escapeHtml(item.oldText)}</div>`;
-          if (item.type === "mod") return `<div class="diff-row row-del">~ ${escapeHtml(item.oldText)}</div>`;
-          return `<div class="diff-row">${escapeHtml(item.oldText)}</div>`;
-        })
-        .join("");
+          const isDiff = item.type !== "same";
+          const targetCls = isDiff ? " diff-target" : "";
+          let leftCell = `<div class="diff-row">${escapeHtml(item.oldText)}</div>`;
+          let rightCell = `<div class="diff-row">${escapeHtml(item.newText)}</div>`;
 
-      const rightHtml = visibleItems
-        .map((item) => {
-          if (item.type === "del") return `<div class="diff-row" style="opacity:0.35;">—</div>`;
-          if (item.type === "add") return `<div class="diff-row row-add">+ ${escapeHtml(item.newText)}</div>`;
-          if (item.type === "mod") return `<div class="diff-row row-add">~ ${escapeHtml(item.newText)}</div>`;
-          return `<div class="diff-row">${escapeHtml(item.newText)}</div>`;
+          if (item.type === "add") {
+            leftCell = `<div class="diff-row" style="opacity:0.35;">—</div>`;
+            rightCell = `<div class="diff-row row-add">+ ${escapeHtml(item.newText)}</div>`;
+          } else if (item.type === "del") {
+            leftCell = `<div class="diff-row row-del">- ${escapeHtml(item.oldText)}</div>`;
+            rightCell = `<div class="diff-row" style="opacity:0.35;">—</div>`;
+          } else if (item.type === "mod") {
+            leftCell = `<div class="diff-row row-del">~ ${escapeHtml(item.oldText)}</div>`;
+            rightCell = `<div class="diff-row row-add">~ ${escapeHtml(item.newText)}</div>`;
+          }
+
+          return `<div class="side-pair${targetCls}" data-searchable="1">${leftCell}${rightCell}</div>`;
         })
         .join("");
 
       bodyHtml = `
-        <div class="side-grid">
-          <div class="side-pane">
-            <div class="side-pane-title">Lama • ${escapeHtml(oldDoc.fileName)}</div>
-            <div class="line-list">${leftHtml || `<div class="empty-note">Kosong</div>`}</div>
-          </div>
-          <div class="side-pane">
-            <div class="side-pane-title">Baru • ${escapeHtml(newDoc.fileName)}</div>
-            <div class="line-list">${rightHtml || `<div class="empty-note">Kosong</div>`}</div>
-          </div>
+        <div class="side-header-row">
+          <div class="side-col-title">Lama • ${escapeHtml(oldDoc.fileName)}</div>
+          <div class="side-col-title">Baru • ${escapeHtml(newDoc.fileName)}</div>
         </div>
+        <div class="line-list">${pairsHtml || `<div class="empty-note">Tidak ada baris yang berubah.</div>`}</div>
       `;
     } else {
       const inlineListHtml = visibleItems
         .map((item) => {
           if (item.type === "add") {
-            return `<div class="diff-row row-add">+ ${escapeHtml(item.newText)}</div>`;
+            return `<div class="diff-row row-add diff-target" data-searchable="1">+ ${escapeHtml(item.newText)}</div>`;
           }
           if (item.type === "del") {
-            return `<div class="diff-row row-del">- ${escapeHtml(item.oldText)}</div>`;
+            return `<div class="diff-row row-del diff-target" data-searchable="1">- ${escapeHtml(item.oldText)}</div>`;
           }
           if (item.type === "mod") {
-            return `<div class="diff-row row-mod">~ ${buildWordInlineDiff(item.oldText, item.newText)}</div>`;
+            return `<div class="diff-row row-mod diff-target" data-searchable="1">~ ${buildWordInlineDiff(item.oldText, item.newText)}</div>`;
           }
-          return `<div class="diff-row">${escapeHtml(item.newText)}</div>`;
+          return `<div class="diff-row" data-searchable="1">${escapeHtml(item.newText)}</div>`;
         })
         .join("");
 
