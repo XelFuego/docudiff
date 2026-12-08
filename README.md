@@ -2,7 +2,7 @@
 
 Aplikasi web *100% client-side* untuk membandingkan dua versi dokumen kantor secara instan langsung di browser tanpa mengirim file ke server eksternal.
 
-🔗 **Live Demo:** [https://xelfuego.github.io/docudiff/](https://xelfuego.github.io/docudiff/)
+🔗 [https://xelfuego.github.io/docudiff/](https://xelfuego.github.io/docudiff/)
 
 ## Fitur Utama
 - **Multi-Format:** Mendukung Excel (`.xlsx`, `.xls`, `.csv`), Word (`.docx`), PDF (`.pdf`), PowerPoint (`.pptx` termasuk catatan pembicara), dan file teks (`.txt`, `.md`, `.json`).
