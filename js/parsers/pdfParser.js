@@ -10,7 +10,6 @@ export async function parsePdf(file) {
     const page = await pdf.getPage(pageNum);
     const content = await page.getTextContent();
 
-    // Kelompokkan teks berdasarkan posisi vertikal (koordinat Y) agar tiap baris rapi
     const lines = [];
     let currentLine = [];
     let lastY = null;
